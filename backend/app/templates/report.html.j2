@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>防火墙合规扫描报告</title>
+<style>
+  @page { size: A4; margin: 2cm 1.8cm; @bottom-center { content: counter(page) " / " counter(pages); font-size: 9px; color: #888; } }
+  body { font-family: "Noto Sans CJK SC", "WenQuanYi Zen Hei", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 11px; color: #1f2937; }
+  h1 { font-size: 20px; text-align: center; margin-bottom: 4px; color: #0f2b5b; }
+  .subtitle { text-align: center; color: #6b7280; font-size: 11px; margin-bottom: 24px; }
+  h2 { font-size: 14px; color: #0f2b5b; border-left: 4px solid #0f2b5b; padding-left: 8px; margin: 20px 0 8px; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 12px; }
+  th, td { border: 1px solid #d1d5db; padding: 5px 8px; text-align: left; vertical-align: top; }
+  th { background: #f3f4f6; font-weight: 600; }
+  .compliant { color: #15803d; font-weight: 600; }
+  .non-compliant { color: #b91c1c; font-weight: 600; }
+  .insufficient { color: #b45309; font-weight: 600; }
+  .stat-row td { text-align: center; font-size: 13px; font-weight: 600; }
+  .advice { background: #fefce8; border: 1px solid #fde047; padding: 8px; margin: 4px 0 10px; }
+  .meta { color: #6b7280; }
+  .code { font-family: "DejaVu Sans Mono", monospace; font-size: 10px; background: #f8fafc; padding: 1px 4px; border-radius: 2px; }
+</style>
+</head>
+<body>
+
+<h1>银行防火墙合规扫描报告</h1>
+<div class="subtitle">生成时间：{{ generated_at }}　|　报告编号：{{ report_id }}</div>
+
+<h2>一、扫描信息</h2>
+<table>
+  <tr><th style="width:160px">扫描编号</th><td>{{ scan.id }}</td></tr>
+  <tr><th>扫描时间</th><td>{{ scan.created_at }}</td></tr>
+  <tr><th>关联基线</th><td>{{ scan.baseline_name or "（未关联基线的即时扫描）" }}{% if scan.baseline_id %}（{{ scan.baseline_id }}）{% endif %}</td></tr>
+  <tr><th>扫描类型</th><td>{{ "历史基线重新扫描（含配置 Diff）" if scan.config_diff else "即时扫描" }}</td></tr>
+</table>
+
+<h2>二、检查标准</h2>
+<table>
+  <tr><th style="width:160px">标准目录</th><td>{{ scan.document_directory }}</td></tr>
+  <tr><th>标准版本</th><td>{{ scan.document_version }}（来自{% if scan.from_snapshot %}基线冻结的标准快照，不受当前 PandaWiki 内容变化影响{% else %}当前 PandaWiki/知识库{% endif %}）</td></tr>
+</table>
+
+<h2>三、防火墙信息</h2>
+<table>
+  <tr><th style="width:160px">防火墙 ID</th><td>{{ firewall.firewall_id }}</td></tr>
+  <tr><th>名称</th><td>{{ firewall.name }}</td></tr>
+  <tr><th>型号 / 版本</th><td>{{ firewall.vendor }} {{ firewall.model }} / {{ firewall.version }}</td></tr>
+  <tr><th>规则数量</th><td>{{ firewall.rule_count }} 条</td></tr>
+</table>
+
+<h2>四、扫描结果统计</h2>
+<table class="stat-row">
+  <tr><th>总检查项</th><th>合规</th><th>不合规</th><th>证据不足</th></tr>
+  <tr><td>{{ scan.summary.total }}</td><td class="compliant">{{ scan.summary.compliant }}</td><td class="non-compliant">{{ scan.summary.non_compliant }}</td><td class="insufficient">{{ scan.summary.insufficient }}</td></tr>
+</table>
+
+<h2>五、不合规项</h2>
+{% if non_compliant_items %}
+<table>
+  <tr><th style="width:150px">检查项</th><th style="width:180px">标准条款</th><th>实际配置 / 证据</th></tr>
+  {% for item in non_compliant_items %}
+  <tr>
+    <td>{{ item.name }}<div class="meta">{{ item.matched_rules | join(', ') }}</div></td>
+    <td>《{{ item.standard_name }}》<br/>第 {{ item.clause_id }} 条<br/><span class="meta">{{ item.requirement }}</span></td>
+    <td><span class="non-compliant">不合规</span><br/>{{ item.evidence }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p>无不合规项。</p>{% endif %}
+
+<h2>六、证据不足项</h2>
+{% if insufficient_items %}
+<table>
+  <tr><th style="width:150px">检查项</th><th style="width:180px">标准条款</th><th>原因</th></tr>
+  {% for item in insufficient_items %}
+  <tr>
+    <td>{{ item.name }}</td>
+    <td>《{{ item.standard_name }}》<br/>第 {{ item.clause_id }} 条</td>
+    <td><span class="insufficient">证据不足</span><br/>{{ item.evidence }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}<p>无证据不足项。</p>{% endif %}
+
+<h2>七、配置变化</h2>
+{% if scan.config_diff %}
+<table>
+  <tr><th style="width:100px">变化类型</th><th style="width:100px">规则</th><th>详情</th></tr>
+  {% for r in scan.config_diff.added %}
+  <tr><td>新增</td><td>{{ r.id }}</td><td>{{ r.source }} → {{ r.destination }}:{{ r.port }} ({{ r.protocol }}) {{ r.action }} — {{ r.description }}</td></tr>
+  {% endfor %}
+  {% for r in scan.config_diff.removed %}
+  <tr><td>删除</td><td>{{ r.id }}</td><td>{{ r.source }} → {{ r.destination }}:{{ r.port }} ({{ r.protocol }}) {{ r.action }} — {{ r.description }}</td></tr>
+  {% endfor %}
+  {% for m in scan.config_diff.modified %}
+  <tr><td>修改</td><td>{{ m.rule_id }}</td>
+    <td>{% for c in m.changes %}{{ c.field }}: <span class="code">{{ c.old }}</span> → <span class="code">{{ c.new }}</span>{% if not loop.last %}；{% endif %}{% endfor %}</td></tr>
+  {% endfor %}
+</table>
+{% else %}<p>本次扫描为即时扫描（无基线对比），或防火墙配置相对基线无变化。</p>{% endif %}
+
+<h2>八、整改建议</h2>
+<div class="advice">
+  <p>本系统遵循「AI 只分析、不修改」原则：以下建议均需人工评审后由防火墙管理员手动执行。</p>
+</div>
+<table>
+  <tr><th style="width:150px">检查项</th><th>建议</th></tr>
+  {% for item in scan['items'] if item.remediation %}
+  <tr><td>{{ item.name }}（{{ item.clause_id }}）</td><td>{{ item.remediation }}</td></tr>
+  {% endfor %}
+</table>
+
+</body>
+</html>

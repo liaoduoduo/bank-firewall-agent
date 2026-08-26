@@ -1,0 +1,25 @@
+# agent-compose 运行编排（按 Chaitin agent-compose 官方推荐方式）
+# 启动：cd agent && docker compose up -d
+# agent-compose 暴露 OpenAI-compatible /v1/chat/completions，
+# Backend 通过 AGENT_COMPOSE_URL 调用，工具调用事件转发给前端。
+version: "3.8"
+
+x-agent-env: &agent-env
+  LLM_BASE_URL: ${LLM_BASE_URL}
+  LLM_API_KEY: ${LLM_API_KEY}
+  LLM_MODEL: ${LLM_MODEL}
+  FIREWALL_MCP_URL: http://firewall-mcp:8002
+  PANDAWIKI_MCP_URL: ${PANDAWIKI_MCP_URL:-}
+
+services:
+  agent-compose:
+    image: chaitin/agent-compose:latest
+    environment:
+      <<: *agent-env
+    volumes:
+      - ./firewall-security-expert:/app/agents/firewall-security-expert:ro
+    ports:
+      - "8210:8210"
+    command: ["--agents-dir", "/app/agents", "--port", "8210"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

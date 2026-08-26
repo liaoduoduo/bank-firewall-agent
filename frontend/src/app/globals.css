@@ -1,0 +1,25 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+
+/* 消息内容基础排版（含简单 markdown） */
+.msg-content p { margin: 0.35rem 0; }
+.msg-content ul { margin: 0.35rem 0; padding-left: 1.2rem; list-style: disc; }
+.msg-content strong { font-weight: 600; }
+.msg-content code {
+  background: hsl(210 40% 94%);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 0.85em;
+}
+.msg-content blockquote {
+  border-left: 3px solid hsl(214.3 31.8% 85%);
+  padding-left: 0.75rem;
+  color: hsl(215 16% 45%);
+  margin: 0.5rem 0;
+}

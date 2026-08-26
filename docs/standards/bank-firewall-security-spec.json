@@ -1,0 +1,55 @@
+{
+  "directory": "网络安全/防火墙",
+  "version": "V1.0",
+  "documents": [
+    {
+      "doc_id": "STD-FW-001",
+      "name": "银行防火墙安全配置规范",
+      "chapter": "第五章 管理与运维安全",
+      "clauses": [
+        {
+          "clause_id": "5.2.1",
+          "content": "SSH 管理端口（TCP 22）不得直接暴露给互联网，仅允许指定运维网段访问。",
+          "check_key": "ssh_public_exposure",
+          "check_type": "port_not_public",
+          "params": { "ports": [22], "protocol": "TCP" }
+        },
+        {
+          "clause_id": "5.2.2",
+          "content": "数据库 MySQL 端口（TCP 3306）不得直接暴露给互联网。",
+          "check_key": "mysql_public_exposure",
+          "check_type": "port_not_public",
+          "params": { "ports": [3306], "protocol": "TCP" }
+        },
+        {
+          "clause_id": "5.2.3",
+          "content": "RDP 远程桌面端口（TCP 3389）不得直接暴露给互联网。",
+          "check_key": "rdp_public_exposure",
+          "check_type": "port_not_public",
+          "params": { "ports": [3389], "protocol": "TCP" }
+        },
+        {
+          "clause_id": "5.2.4",
+          "content": "防火墙自身管理端口只允许指定管理网段访问。",
+          "check_key": "fw_management_source_restriction",
+          "check_type": "source_restriction",
+          "params": { "ports": [443, 8443, 22], "target": "firewall_itself" }
+        },
+        {
+          "clause_id": "5.3.1",
+          "content": "所有 ALLOW 规则必须明确填写来源地址（source），禁止留空来源的放行规则。",
+          "check_key": "allow_rule_source_required",
+          "check_type": "source_required",
+          "params": {}
+        },
+        {
+          "clause_id": "5.3.2",
+          "content": "面向互联网发布的服务（TCP 443/80）应仅开放必要业务，且须有变更记录。",
+          "check_key": "public_service_necessity",
+          "check_type": "evidence_notes",
+          "params": { "ports": [443, 80] }
+        }
+      ]
+    }
+  ]
+}

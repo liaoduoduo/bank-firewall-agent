@@ -1,0 +1,39 @@
+# 银行防火墙 AI 合规助手 - Docker 编排
+# PandaWiki 与 agent-compose 按官方推荐方式单独运行（见 README）
+services:
+  frontend:
+    build: ./frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_BASE=http://localhost:8000
+    depends_on:
+      - backend
+
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      - LLM_BASE_URL=${LLM_BASE_URL}
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_MODEL=${LLM_MODEL}
+      - PANDAWIKI_URL=${PANDAWIKI_URL:-http://host.docker.internal:9000}
+      - PANDAWIKI_API_KEY=${PANDAWIKI_API_KEY:-}
+      - AGENT_COMPOSE_URL=${AGENT_COMPOSE_URL:-http://host.docker.internal:8210}
+      - FIREWALL_MCP_URL=http://firewall-mcp:8002
+    volumes:
+      - ./backend/data:/app/data
+      - ./reports:/app/reports
+      - ./docs/standards:/standards:ro
+      - ./firewall-mcp/mock_data:/firewall-mock:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  firewall-mcp:
+    build: ./firewall-mcp
+    ports:
+      - "8002:8002"
+    volumes:
+      # Mock 数据挂载出来，方便演示时直接修改宿主机文件
+      - ./firewall-mcp/mock_data:/app/mock_data

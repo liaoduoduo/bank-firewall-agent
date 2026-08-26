@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Node
+node_modules/
+.next/
+out/
+
+# 环境与密钥
+.env
+.env.local
+.env.*.local
+
+# 数据与产物
+*.db
+*.sqlite3
+backend/data/
+reports/*.pdf
+reports/*.html
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store

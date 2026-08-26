@@ -1,0 +1,102 @@
+{
+  "firewall": {
+    "firewall_id": "FW-PROD-001",
+    "name": "生产环境防火墙-001",
+    "vendor": "MockVendor",
+    "model": "FW-5000",
+    "version": "v2.4.1",
+    "manage_mode": "SSH + Web",
+    "rules": [
+      {
+        "id": "FW-001",
+        "source": "0.0.0.0/0",
+        "destination": "10.0.0.10",
+        "protocol": "TCP",
+        "port": 22,
+        "action": "ALLOW",
+        "description": "SSH 管理"
+      },
+      {
+        "id": "FW-002",
+        "source": "10.0.0.0/8",
+        "destination": "10.0.0.20",
+        "protocol": "TCP",
+        "port": 3306,
+        "action": "ALLOW",
+        "description": "MySQL"
+      },
+      {
+        "id": "FW-003",
+        "source": "0.0.0.0/0",
+        "destination": "10.0.0.30",
+        "protocol": "TCP",
+        "port": 3389,
+        "action": "ALLOW",
+        "description": "RDP 远程桌面"
+      },
+      {
+        "id": "FW-004",
+        "source": "10.10.1.0/24",
+        "destination": "10.0.0.1",
+        "protocol": "TCP",
+        "port": 443,
+        "action": "ALLOW",
+        "description": "防火墙 Web 管理（仅管理网段）"
+      },
+      {
+        "id": "FW-005",
+        "source": "172.16.0.0/12",
+        "destination": "10.0.0.40",
+        "protocol": "TCP",
+        "port": 8443,
+        "action": "ALLOW",
+        "description": "内部应用网关"
+      },
+      {
+        "id": "FW-006",
+        "source": null,
+        "destination": "10.0.0.50",
+        "protocol": "TCP",
+        "port": 8080,
+        "action": "ALLOW",
+        "description": "业务系统（未记录来源限制）"
+      },
+      {
+        "id": "FW-007",
+        "source": "0.0.0.0/0",
+        "destination": "10.0.0.60",
+        "protocol": "TCP",
+        "port": 443,
+        "action": "ALLOW",
+        "description": "对外 Web 服务"
+      },
+      {
+        "id": "FW-008",
+        "source": "192.168.100.0/24",
+        "destination": "10.0.0.20",
+        "protocol": "TCP",
+        "port": 3306,
+        "action": "ALLOW",
+        "description": "MySQL 运维通道"
+      },
+      {
+        "id": "FW-009",
+        "source": "10.0.0.0/8",
+        "destination": "10.0.0.10",
+        "protocol": "TCP",
+        "port": 22,
+        "action": "ALLOW",
+        "description": "内网 SSH 运维通道（合规）"
+      },
+      {
+        "id": "FW-010",
+        "source": "0.0.0.0/0",
+        "destination": "10.0.0.70",
+        "protocol": "UDP",
+        "port": 53,
+        "action": "ALLOW",
+        "description": "DNS"
+      }
+    ]
+  }
+}

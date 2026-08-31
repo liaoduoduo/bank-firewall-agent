@@ -31,3 +31,5 @@ reports/*.html
 agent-compose-data/
 pandawiki/
 *.log
+# uv（保留 pyproject.toml 与 uv.lock 入库，仅忽略虚拟环境）
+.venv/

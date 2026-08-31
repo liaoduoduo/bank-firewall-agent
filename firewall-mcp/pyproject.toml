@@ -1,0 +1,8 @@
+[project]
+name = "firewall-mcp"
+version = "0.1.0"
+description = "Mock Firewall MCP Server（FastMCP，仅只读工具，模拟防火墙配置供 Demo）"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=0.4.0",
+]

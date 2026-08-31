@@ -50,8 +50,9 @@ cp .env.example .env
 
 ```bash
 cd firewall-mcp
-pip install -r requirements.txt
-python server.py          # 监听 :8002
+uv sync                      # 推荐：按 uv.lock 精确安装（需 uv）
+# 或：pip install -r requirements.txt
+uv run python server.py      # 监听 :8002
 ```
 
 提供 4 个只读工具：`get_firewall_config` / `get_firewall_rules` / `get_firewall_rule` / `get_firewall_snapshot`。
@@ -92,8 +93,9 @@ Agent 定义见 `agent/firewall-security-expert/agent.yaml`（LLM 与 MCP 地址
 
 ```bash
 cd backend
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+uv sync                                              # 推荐：按 uv.lock 精确安装
+# 或：pip install -r requirements.txt
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 > WeasyPrint 依赖系统库：Ubuntu 上需 `apt install libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0`。

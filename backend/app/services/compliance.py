@@ -191,7 +191,14 @@ def run_scan(standards: dict, firewall: dict) -> dict:
     rules = firewall.get("rules", [])
     items = []
     for doc in standards.get("documents", []):
-        for clause in doc.get("clauses", []):
+        # PandaWiki 文档从 content 解析条款（含推断的 check_type）；本地 JSON 直接用 clauses
+        from .pandawiki import parse_clauses
+
+        doc_clauses = doc.get("clauses")
+        if doc_clauses is None:
+            doc_clauses = parse_clauses(doc.get("content", ""))
+        for clause in doc_clauses:
+            clause = {**clause, "_std_name": doc["name"]}  # 供整改建议引用
             checker = CHECKERS.get(clause.get("check_type"))
             item = {
                 "check_key": clause.get("check_key"),

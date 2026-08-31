@@ -26,3 +26,8 @@ reports/*.html
 .idea/
 .vscode/
 .DS_Store
+
+# 运行时部署数据（含密钥与数据库，禁止入库）
+agent-compose-data/
+pandawiki/
+*.log

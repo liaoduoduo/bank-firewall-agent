@@ -42,7 +42,12 @@ async def list_directories():
             "source": standards.get("source"),
             "document_count": len(standards.get("documents", [])),
             "clause_count": sum(
-                len(d.get("clauses", [])) for d in standards.get("documents", [])
+                len(
+                    d.get("clauses")
+                    if d.get("clauses") is not None
+                    else pandawiki.parse_clauses(d.get("content", ""))
+                )
+                for d in standards.get("documents", [])
             ),
         }
     ]
@@ -127,7 +132,7 @@ async def scan(req: ScanRequest, db: Session = Depends(get_db)):
         )
         baseline = Baseline(
             id=uuid.uuid4().hex[:16],
-            name=f"基线-{directory}-{scan_id[:6]}",
+            name=f"{fw_info.get('name', req.firewall_id)} · 自动扫描基线",
             document_directory=directory,
             document_version=version,
             document_snapshot=standards,
@@ -239,7 +244,7 @@ async def create_baseline(req: BaselineCreateRequest, db: Session = Depends(get_
     fw = fw_snapshot["firewall"]
     baseline = Baseline(
         id=uuid.uuid4().hex[:16],
-        name=req.name or f"基线-{standards['directory']}-{fw.get('name', '')}",
+        name=req.name or f"{fw.get('name', req.firewall_id)} · 手动冻结基线",
         document_directory=standards["directory"],
         document_version=standards.get("version", "V1"),
         document_snapshot=standards,
@@ -250,15 +255,18 @@ async def create_baseline(req: BaselineCreateRequest, db: Session = Depends(get_
     db.add(baseline)
     db.add_all(_baseline_children(baseline, standards, fw_snapshot))
     db.commit()
-    return _baseline_response(baseline)
+    return _baseline_response(baseline, db=db)
 
 
 @router.get("/baselines")
 def list_baselines(db: Session = Depends(get_db)):
-    baselines = (
-        db.query(Baseline).order_by(Baseline.created_at.desc()).all()
-    )
-    return [_baseline_response(b) for b in baselines]
+    baselines = db.query(Baseline).order_by(Baseline.created_at.desc()).all()
+    responses = []
+    for index, baseline in enumerate(baselines):
+        # 列表按时间倒序：下一条是当前基线创建前的上一份历史基线
+        previous = baselines[index + 1] if index + 1 < len(baselines) else None
+        responses.append(_baseline_response(baseline, previous=previous, db=db))
+    return responses
 
 
 @router.get("/baselines/{baseline_id}")
@@ -266,7 +274,13 @@ def get_baseline(baseline_id: str, db: Session = Depends(get_db)):
     baseline = db.query(Baseline).filter(Baseline.id == baseline_id).first()
     if not baseline:
         raise HTTPException(404, "基线不存在")
-    return _baseline_response(baseline, detail=True)
+    previous = (
+        db.query(Baseline)
+        .filter(Baseline.created_at < baseline.created_at)
+        .order_by(Baseline.created_at.desc())
+        .first()
+    )
+    return _baseline_response(baseline, detail=True, previous=previous, db=db)
 
 
 @router.post("/baselines/{baseline_id}/scan")
@@ -275,21 +289,99 @@ async def rescan_baseline(baseline_id: str, db: Session = Depends(get_db)):
     return await scan(ScanRequest(baseline_id=baseline_id), db)
 
 
-def _baseline_response(b: Baseline, detail: bool = False) -> dict:
+def _display_standard_version(version: str) -> str:
+    """把内部版本枚举转成人类可读文案。"""
+    if not version or version.lower() == "live":
+        return "创建时的知识库最新内容"
+    return version
+
+
+def _snapshot_documents(snapshot: dict) -> list[dict]:
+    """规范化标准快照，确保 PandaWiki HTML 文档也能展示具体条款。"""
+    documents = []
+    for doc in snapshot.get("documents", []):
+        clauses = doc.get("clauses")
+        if clauses is None:
+            clauses = pandawiki.parse_clauses(doc.get("content", ""))
+        documents.append(
+            {
+                "doc_id": doc.get("doc_id", ""),
+                "name": doc.get("name", "未命名标准"),
+                "chapter": doc.get("chapter") or "标准正文",
+                "clauses": [
+                    {"clause_id": c.get("clause_id", ""), "content": c.get("content", "")}
+                    for c in clauses
+                ],
+            }
+        )
+    return documents
+
+
+def _baseline_response(
+    b: Baseline,
+    detail: bool = False,
+    previous: Baseline | None = None,
+    db: Session | None = None,
+) -> dict:
     fw = b.firewall_snapshot.get("firewall", {})
+    rules = fw.get("rules", [])
+    documents = _snapshot_documents(b.document_snapshot)
+    clause_count = sum(len(doc["clauses"]) for doc in documents)
+    previous_diff = None
+    if previous:
+        previous_rules = previous.firewall_snapshot.get("firewall", {}).get("rules", [])
+        previous_diff = diff_rules(previous_rules, rules)
+        previous_diff["previous_baseline_id"] = previous.id
+        previous_diff["previous_created_at"] = previous.created_at.isoformat()
+        previous_diff["same_standard_hash"] = (
+            hashlib.sha256(
+                json.dumps(previous.document_snapshot, ensure_ascii=False, sort_keys=True).encode()
+            ).hexdigest()
+            == hashlib.sha256(
+                json.dumps(b.document_snapshot, ensure_ascii=False, sort_keys=True).encode()
+            ).hexdigest()
+        )
+    latest_scan = None
+    if db is not None:
+        scan_row = (
+            db.query(ScanResult)
+            .filter(ScanResult.baseline_id == b.id)
+            .order_by(ScanResult.created_at.desc())
+            .first()
+        )
+        if scan_row:
+            latest_scan = {
+                "scan_id": scan_row.id,
+                "summary": scan_row.summary,
+                "created_at": scan_row.created_at.isoformat(),
+            }
     resp = {
         "id": b.id,
         "name": b.name,
+        "display_name": f"{fw.get('name', b.firewall_id)} · {b.created_at.strftime('%Y-%m-%d %H:%M')}",
         "document_directory": b.document_directory,
         "document_version": b.document_version,
+        "document_version_label": _display_standard_version(b.document_version),
+        "standard_source_label": "PandaWiki 冻结快照" if b.document_snapshot.get("source") == "pandawiki" else "本地标准冻结快照",
+        "document_count": len(documents),
+        "clause_count": clause_count,
         "firewall_id": b.firewall_id,
         "firewall_name": fw.get("name", ""),
-        "rule_count": len(fw.get("rules", [])),
+        "firewall_vendor": fw.get("vendor", ""),
+        "firewall_model": fw.get("model", ""),
+        "firewall_version": fw.get("version", ""),
+        "rule_count": len(rules),
         "hash": b.hash,
+        "hash_short": b.hash[:12],
         "created_at": b.created_at.isoformat(),
+        "previous_diff": previous_diff,
+        "latest_scan": latest_scan,
     }
     if detail:
-        resp["document_snapshot"] = b.document_snapshot
+        resp["document_snapshot"] = {
+            **b.document_snapshot,
+            "documents": documents,
+        }
         resp["firewall_snapshot"] = b.firewall_snapshot
     return resp
 

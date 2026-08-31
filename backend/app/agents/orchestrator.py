@@ -5,11 +5,11 @@ function-calling 由 agent-compose 内部执行）；不可用时降级为 Backe
 直接用 OpenAI SDK + 两个工具（PandaWiki 检索 / Firewall MCP 查询）驱动 Agent，
 SSE 事件（tool_start / tool_result / content / citation / done / error）两种模式一致。
 """
+import asyncio
 import json
 import logging
 
 import httpx
-from openai import AsyncOpenAI
 
 from ..config import settings
 from ..services.firewall import FirewallClient
@@ -150,85 +150,133 @@ async def run_agent_compose(messages: list[dict]):
                 yield {"event": "citation", "data": citations}
 
 
+async def _llm_stream(llm_messages: list[dict], with_tools: bool):
+    """直接用 httpx 调 OpenAI-compatible 流式接口，逐块解析 SSE。
+
+    不用 openai SDK：其内置 httpx2/httpcore2 在本环境的流式转发有缓冲 bug。
+    """
+    body: dict = {
+        "model": settings.LLM_MODEL,
+        "messages": llm_messages,
+        "stream": True,
+        # 合规问答不需要长链路深度思考，关闭后显著缩短首字等待时间
+        "thinking": {"type": "disabled"},
+    }
+    if with_tools:
+        body["tools"] = TOOLS
+    headers = {"Authorization": f"Bearer {settings.LLM_API_KEY}"}
+    base = settings.LLM_BASE_URL.rstrip("/")
+    async with httpx.AsyncClient(timeout=180) as client:
+        async with client.stream(
+            "POST", f"{base}/chat/completions", json=body, headers=headers
+        ) as resp:
+            resp.raise_for_status()
+            buf = ""
+            async for raw in resp.aiter_text():
+                buf += raw
+                while "\n\n" in buf:
+                    block, buf = buf.split("\n\n", 1)
+                    for line in block.split("\n"):
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            return
+                        try:
+                            yield json.loads(payload)
+                        except json.JSONDecodeError:
+                            continue
+
+
 async def run_builtin(messages: list[dict]):
-    """Backend 内置编排（降级模式）：OpenAI SDK + 手动工具循环。"""
-    client = AsyncOpenAI(
-        base_url=settings.LLM_BASE_URL,
-        api_key=settings.LLM_API_KEY or "EMPTY",
+    """Backend 内置编排：并行预取两个只读数据源，再做一次 LLM 流式分析。
+
+    对本项目固定专家而言，标准和防火墙是每次判断必需的数据。直接并行查询可省掉
+    一轮“让 LLM 决定调用什么工具”的等待，同时 Tool Activity 从请求开始即实时可见。
+    """
+    from ..services import pandawiki as pw
+
+    last_user = next(
+        (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
     )
-    llm_messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
-    all_citations: list = []
-    tool_events: list = []
+    standard_display = f"查询 PandaWiki 标准知识库（问题：{last_user[:24]}）"
+    firewall_display = "查询 Firewall MCP：获取当前防火墙全部规则"
 
-    for _round in range(6):  # 最多 6 轮工具调用
-        stream = await client.chat.completions.create(
-            model=settings.LLM_MODEL,
-            messages=llm_messages,
-            tools=TOOLS,
-            stream=True,
-        )
-        tool_calls_delta: dict[int, dict] = {}
-        content_done = False
-        async for chunk in stream:
-            if not chunk.choices:
-                continue
-            delta = chunk.choices[0].delta
-            if delta and delta.content:
-                content_done = True
-                yield {"event": "content", "data": delta.content}
-            if delta and delta.tool_calls:
-                for tc in delta.tool_calls:
-                    agg = tool_calls_delta.setdefault(
-                        tc.index, {"id": "", "name": "", "arguments": ""}
-                    )
-                    if tc.id:
-                        agg["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            agg["name"] += tc.function.name
-                        if tc.function.arguments:
-                            agg["arguments"] += tc.function.arguments
+    yield {
+        "event": "tool_start",
+        "data": {"tool": "search_standards", "display": standard_display},
+    }
+    yield {
+        "event": "tool_start",
+        "data": {"tool": "get_firewall_rules", "display": firewall_display},
+    }
 
-        if not tool_calls_delta:
-            break  # 没有工具调用 → 结束
+    # 两个外部数据源并行获取，避免串行等待
+    standards_task = asyncio.create_task(pw.fetch_standards())
+    firewall_task = asyncio.create_task(_firewall.get_snapshot())
+    standards = await standards_task
+    hits = _relevant_clauses(standards, last_user)
+    citations = [
+        {
+            "standard_name": c["standard_name"],
+            "clause_id": c["clause_id"],
+            "content": c["content"],
+        }
+        for c in hits
+    ]
+    standard_result = {
+        "tool": "search_standards",
+        "display": standard_display,
+        "result_brief": f"找到 {len(citations)} 条与问题直接相关的标准条款",
+    }
+    yield {"event": "tool_result", "data": standard_result}
 
-        # 执行工具并回填
-        assistant_tc = [
-            {
-                "id": v["id"] or f"call_{k}",
-                "type": "function",
-                "function": {"name": v["name"], "arguments": v["arguments"]},
-            }
-            for k, v in tool_calls_delta.items()
-        ]
-        llm_messages.append(
-            {"role": "assistant", "content": None, "tool_calls": assistant_tc}
-        )
-        for tc in assistant_tc:
-            try:
-                args = json.loads(tc["function"]["arguments"] or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            yield {
-                "event": "tool_start",
-                "data": {"tool": tc["function"]["name"], "display": tool_display(tc["function"]["name"], args)},
-            }
-            result_text, citations = await _execute_tool(tc["function"]["name"], args)
-            all_citations.extend(citations)
-            evt = {
-                "tool": tc["function"]["name"],
-                "display": tool_display(tc["function"]["name"], args),
-                "result_brief": _brief(result_text),
-            }
-            tool_events.append({**evt, "status": "done"})
-            yield {"event": "tool_result", "data": evt}
-            llm_messages.append(
-                {"role": "tool", "tool_call_id": tc["id"], "content": result_text}
-            )
+    snapshot = await firewall_task
+    firewall = snapshot["firewall"]
+    rules = firewall.get("rules", [])
+    firewall_result = {
+        "tool": "get_firewall_rules",
+        "display": firewall_display,
+        "result_brief": f"获取到 {len(rules)} 条防火墙规则",
+    }
+    yield {"event": "tool_result", "data": firewall_result}
 
-    if all_citations:
-        yield {"event": "citation", "data": all_citations}
-    yield {"event": "meta", "data": {"tool_events": tool_events}}
+    evidence = {
+        "standards": hits,
+        "firewall": {
+            "firewall_id": firewall.get("firewall_id"),
+            "name": firewall.get("name"),
+            "rules": rules,
+        },
+    }
+    evidence_prompt = (
+        "以下是本轮通过只读工具取得的完整证据。请仅依据这些证据回答最后一个用户问题；"
+        "引用具体条款，缺少证据时必须说明证据不足。不得声称已修改或将自动修改防火墙。\n"
+        + json.dumps(evidence, ensure_ascii=False)
+    )
+    llm_messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": evidence_prompt},
+        *messages,
+    ]
+
+    async for chunk in _llm_stream(llm_messages, with_tools=False):
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        delta = choices[0].get("delta") or {}
+        if delta.get("content"):
+            yield {"event": "content", "data": delta["content"]}
+
+    if citations:
+        yield {"event": "citation", "data": citations}
+    yield {
+        "event": "meta",
+        "data": {"tool_events": [
+            {**standard_result, "status": "done"},
+            {**firewall_result, "status": "done"},
+        ]},
+    }
 
 
 def _brief(result_text: str) -> str:
@@ -248,13 +296,18 @@ def _brief(result_text: str) -> str:
 
 
 async def run(messages: list[dict]):
-    """统一入口：优先 agent-compose，失败自动降级内置编排（无 LLM Key 时进一步降级规则模式）。"""
-    try:
-        async for evt in run_agent_compose(messages):
-            yield evt
-        return
-    except Exception as e:  # noqa: BLE001
-        logger.warning("agent-compose 不可用（%s），降级为 Backend 内置编排", e)
+    """统一入口：AGENT_COMPOSE_URL 显式指向对话端点时走 agent-compose，
+    否则直接用 Backend 内置编排（LLM function calling，无 Key 时降级规则模式）。"""
+    # agent-compose daemon 不提供 /v1/chat/completions 对话端点（它是沙箱编排器），
+    # 只有显式配置了对话服务的 URL 才尝试，避免每次请求浪费数秒在 404 上
+    ac_url = settings.AGENT_COMPOSE_URL.rstrip("/")
+    if ac_url and not ac_url.endswith(":8210") and ac_url != "http://localhost:8210":
+        try:
+            async for evt in run_agent_compose(messages):
+                yield evt
+            return
+        except Exception as e:  # noqa: BLE001
+            logger.warning("agent-compose 不可用（%s），降级为 Backend 内置编排", e)
     if not settings.LLM_API_KEY or settings.LLM_API_KEY == "EMPTY":
         logger.warning("未配置 LLM_API_KEY，降级为规则模式（保证 Demo 工具链路可演示）")
         async for evt in run_rule_based(messages):
@@ -274,27 +327,29 @@ async def run_rule_based(messages: list[dict]):
         (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
     )
 
-    # 工具1：查询标准
+    # 工具1：查询标准（规则模式：检索与问题相关的条款，无命中则取全部）
     yield {
         "event": "tool_start",
         "data": {"tool": "search_standards", "display": tool_display("search_standards", {"keyword": last_user[:20]})},
     }
     standards = await pw.fetch_standards()
+    hits = pw.search_clauses(standards, last_user) or _all_clauses(standards)
     citations = [
         {
-            "standard_name": d["name"],
+            "standard_name": c["standard_name"],
             "clause_id": c["clause_id"],
             "content": c["content"],
         }
-        for d in standards.get("documents", [])
-        for c in d.get("clauses", [])
+        for c in hits
     ]
     yield {
         "event": "tool_result",
         "data": {
             "tool": "search_standards",
             "display": "查询 PandaWiki 标准知识库",
-            "result_brief": f"找到 {len(citations)} 条标准条款：《{standards['documents'][0]['name']}》",
+            "result_brief": f"找到 {len(citations)} 条标准条款" + (
+                f"：《{standards['documents'][0]['name']}》" if standards.get("documents") else ""
+            ),
         },
     }
 
@@ -345,3 +400,51 @@ async def run_rule_based(messages: list[dict]):
         yield {"event": "citation", "data": citations}
     for line in lines:
         yield {"event": "content", "data": line + "\n"}
+
+
+def _all_clauses(standards: dict) -> list[dict]:
+    """规则模式兜底：检索无命中时返回全部条款（PandaWiki 文档需解析 content）。"""
+    from ..services.pandawiki import parse_clauses
+
+    out = []
+    for d in standards.get("documents", []):
+        clauses = d.get("clauses")
+        if clauses is None:
+            clauses = parse_clauses(d.get("content", ""))
+        for c in clauses:
+            out.append(
+                {
+                    "standard_name": d["name"],
+                    "chapter": d.get("chapter", ""),
+                    "clause_id": c["clause_id"],
+                    "content": c["content"],
+                }
+            )
+    return out
+
+
+def _relevant_clauses(standards: dict, question: str) -> list[dict]:
+    """提取与问题直接相关的条款；无命中时才回退全部条款。"""
+    from ..services.pandawiki import search_clauses
+
+    hits = search_clauses(standards, question)
+    if hits:
+        return hits
+    # 从自然语言问题识别安全对象，避免整个句子无法命中
+    keyword_groups = {
+        "SSH": ("ssh", "22"),
+        "MySQL": ("mysql", "3306", "数据库"),
+        "RDP": ("rdp", "3389", "远程桌面"),
+        "管理端口": ("管理端口", "管理网段"),
+        "公网": ("公网", "互联网", "0.0.0.0/0"),
+    }
+    lower = question.lower()
+    for keyword, variants in keyword_groups.items():
+        if any(v.lower() in lower for v in variants):
+            hits.extend(search_clauses(standards, keyword))
+    if hits:
+        unique = {}
+        for item in hits:
+            unique[(item["standard_name"], item["clause_id"])] = item
+        return list(unique.values())
+    return _all_clauses(standards)

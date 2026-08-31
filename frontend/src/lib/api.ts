@@ -1,5 +1,7 @@
 // Backend BFF API 封装（前端只访问 Backend，不直接访问 agent-compose / PandaWiki / MCP）
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8000";
+// 默认同源相对路径：由 next.config.mjs 的 rewrites 转发到 backend，
+// 浏览器端不再拼接 localhost（外部访问时 localhost 指向访客自己的机器）
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "/bff";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -108,43 +110,74 @@ export interface ScanResult {
 export interface Baseline {
   id: string;
   name: string;
+  display_name: string;
   document_directory: string;
   document_version: string;
+  document_version_label: string;
+  standard_source_label: string;
+  document_count: number;
+  clause_count: number;
   firewall_id: string;
   firewall_name: string;
+  firewall_vendor: string;
+  firewall_model: string;
+  firewall_version: string;
   rule_count: number;
   hash: string;
+  hash_short: string;
   created_at: string;
-  document_snapshot?: { documents: { doc_id: string; name: string; chapter?: string; clauses?: { clause_id: string; content: string }[] }[] };
-  firewall_snapshot?: Record<string, unknown>;
+  previous_diff?: ConfigDiff & {
+    previous_baseline_id: string;
+    previous_created_at: string;
+    same_standard_hash: boolean;
+  };
+  latest_scan?: {
+    scan_id: string;
+    summary: ScanResult["summary"];
+    created_at: string;
+  } | null;
+  document_snapshot?: {
+    source?: string;
+    documents: {
+      doc_id: string;
+      name: string;
+      chapter?: string;
+      clauses?: { clause_id: string; content: string }[];
+    }[];
+  };
+  firewall_snapshot?: {
+    firewall?: Firewall & { version?: string; rules?: RuleDiff[] };
+    rule_count?: number;
+  };
 }
 
 export const api = {
-  experts: () => req<Expert[]>("/api/experts"),
-  conversations: () => req<Conversation[]>("/api/conversations"),
-  messages: (cid: string) => req<ChatMessage[]>(`/api/conversations/${cid}/messages`),
+  experts: () => req<Expert[]>("/experts"),
+  conversations: () => req<Conversation[]>("/conversations"),
+  messages: (cid: string) => req<ChatMessage[]>(`/conversations/${cid}/messages`),
   deleteConversation: (cid: string) =>
-    fetch(`${API_BASE}/api/conversations/${cid}`, { method: "DELETE" }),
+    fetch(`${API_BASE}/conversations/${cid}`, { method: "DELETE" }),
   renameConversation: (cid: string, title: string) =>
-    fetch(`${API_BASE}/api/conversations/${cid}`, {
+    fetch(`${API_BASE}/conversations/${cid}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title }),
     }),
-  directories: () => req<Directory[]>("/api/directories"),
-  firewalls: () => req<Firewall[]>("/api/firewalls"),
+  directories: () => req<Directory[]>("/directories"),
+  firewalls: () => req<Firewall[]>("/firewalls"),
   scan: (body: { directory?: string; firewall_id?: string; baseline_id?: string }) =>
-    req<ScanResult>("/api/scan", { method: "POST", body: JSON.stringify(body) }),
-  getScan: (id: string) => req<ScanResult>(`/api/scan/${id}`),
-  baselines: () => req<Baseline[]>("/api/baselines"),
+    req<ScanResult>("/scan", { method: "POST", body: JSON.stringify(body) }),
+  getScan: (id: string) => req<ScanResult>(`/scan/${id}`),
+  baselines: () => req<Baseline[]>("/baselines"),
   createBaseline: (body: { directory: string; firewall_id: string; name?: string }) =>
-    req<Baseline>("/api/baselines", { method: "POST", body: JSON.stringify(body) }),
+    req<Baseline>("/baselines", { method: "POST", body: JSON.stringify(body) }),
   rescanBaseline: (id: string) =>
-    req<ScanResult>(`/api/baselines/${id}/scan`, { method: "POST" }),
-  reportDownloadUrl: (id: string) => `${API_BASE}/api/reports/${id}/download`,
+    req<ScanResult>(`/baselines/${id}/scan`, { method: "POST" }),
+  reportDownloadUrl: (id: string) => `${API_BASE}/reports/${id}/download`,
 };
 
-/** Chat SSE：POST /api/chat 并逐事件回调 */
+/** Chat SSE：同源请求 /bff/chat，由 Next.js Route Handler 在服务端透传流。
+ * 浏览器不会直接访问 backend:8000，也不经过会缓冲 SSE 的 rewrites。 */
 export async function chatSSE(
   body: { conversation_id?: string; expert_id: string; message: string },
   handlers: {
@@ -158,7 +191,7 @@ export async function chatSSE(
   },
   signal?: AbortSignal
 ) {
-  const res = await fetch(`${API_BASE}/api/chat`, {
+  const res = await fetch("/bff/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

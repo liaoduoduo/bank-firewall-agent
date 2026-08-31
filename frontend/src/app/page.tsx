@@ -2,9 +2,12 @@
 
 // AI 助手 Chatbox：会话列表 + 多轮对话 + SSE 流式 + Tool Activity + 标准引用
 import { useCallback, useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 import {
   Send, Plus, MessageSquare, Trash2, Pencil, BookOpen,
-  Server, ChevronDown, ChevronRight, ShieldCheck, Loader2,
+  Server, ChevronDown, ChevronRight, ShieldCheck, Loader2, CheckCircle2,
 } from "lucide-react";
 import { api, chatSSE, type ChatMessage, type Conversation, type Expert } from "@/lib/api";
 import { Button } from "@/components/ui";
@@ -15,6 +18,7 @@ interface StreamingState {
   toolEvents: { tool: string; display: string; result_brief?: string; status?: string }[];
   citations: ChatMessage["citations"];
   running: boolean;
+  startedAt: number;
 }
 
 export default function ChatPage() {
@@ -57,12 +61,15 @@ export default function ChatPage() {
       ...m,
       { id: `tmp-${Date.now()}`, role: "user", content: msg, created_at: new Date().toISOString() },
     ]);
-    setStream({ content: "", toolEvents: [], citations: [], running: true });
+    setStream({ content: "", toolEvents: [], citations: [], running: true, startedAt: Date.now() });
     setToolsOpen(true);
 
     const ac = new AbortController();
     abortRef.current = ac;
     let convForSave = currentConv;
+    let streamedContent = "";
+    let streamedTools: StreamingState["toolEvents"] = [];
+    let streamedCitations: ChatMessage["citations"] = [];
     await chatSSE(
       { conversation_id: currentConv || undefined, expert_id: expertId, message: msg },
       {
@@ -70,14 +77,27 @@ export default function ChatPage() {
           convForSave = d.conversation_id;
           setCurrentConv(d.conversation_id);
         },
-        onToolStart: (d) =>
-          setStream((s) => s && { ...s, toolEvents: [...s.toolEvents, { ...d, status: "running" }] }),
-        onToolResult: (d) =>
-          setStream((s) =>
-            s && { ...s, toolEvents: s.toolEvents.map((t) => (t.tool === d.tool ? { ...d, status: "done" } : t)) }
-          ),
-        onContent: (t) => setStream((s) => s && { ...s, content: s.content + t }),
-        onCitation: (c) => setStream((s) => s && { ...s, citations: c }),
+        onToolStart: (d) => {
+          const exists = streamedTools.some((t) => t.tool === d.tool);
+          streamedTools = exists
+            ? streamedTools.map((t) => (t.tool === d.tool ? { ...t, ...d, status: "running" } : t))
+            : [...streamedTools, { ...d, status: "running" }];
+          setStream((s) => s && { ...s, toolEvents: streamedTools });
+        },
+        onToolResult: (d) => {
+          streamedTools = streamedTools.map((t) =>
+            t.tool === d.tool ? { ...d, status: "done" } : t
+          );
+          setStream((s) => s && { ...s, toolEvents: streamedTools });
+        },
+        onContent: (t) => {
+          streamedContent += t;
+          setStream((s) => s && { ...s, content: streamedContent });
+        },
+        onCitation: (c) => {
+          streamedCitations = c;
+          setStream((s) => s && { ...s, citations: c });
+        },
         onError: (m) =>
           setStream((s) => s && { ...s, content: s.content + `\n\n**出错：** ${m}` }),
       },
@@ -87,10 +107,32 @@ export default function ChatPage() {
         setStream((s) => s && { ...s, content: s.content + `\n\n**出错：** ${e.message}` });
     });
 
-    setStream(null);
     abortRef.current = null;
     await loadConversations();
-    if (convForSave) api.messages(convForSave).then(setMessages).catch(() => {});
+    if (convForSave) {
+      try {
+        const persistedMessages = await api.messages(convForSave);
+        // 先写入服务端持久化消息，再清理流式占位，React 会在同一批次无缝替换
+        setMessages(persistedMessages);
+        setStream(null);
+      } catch {
+        // 持久化回读失败时，把流式结果固化为本地消息，绝不让回答闪退消失
+        setMessages((current) => [
+          ...current.filter((item) => item.id !== "streaming-fallback"),
+          {
+            id: "streaming-fallback",
+            role: "assistant",
+            content: streamedContent,
+            tool_events: streamedTools,
+            citations: streamedCitations,
+            created_at: new Date().toISOString(),
+          },
+        ]);
+        setStream(null);
+      }
+    } else {
+      setStream(null);
+    }
   };
 
   const newChat = () => {
@@ -208,6 +250,7 @@ export default function ChatPage() {
                 tool_events: stream.toolEvents, citations: stream.citations, created_at: "",
               }}
               streaming
+              startedAt={stream.startedAt}
               toolsOpen={toolsOpen}
               onToggle={() => setToolsOpen((v) => !v)}
             />
@@ -216,7 +259,7 @@ export default function ChatPage() {
 
         {/* 底部输入区 */}
         <div className="border-t bg-card px-6 py-4">
-          <div className="mx-auto flex max-w-3xl items-end gap-2">
+          <div className="mx-auto flex max-w-3xl items-center gap-2">
             <textarea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -227,10 +270,17 @@ export default function ChatPage() {
                 }
               }}
               rows={1}
+              aria-label="向防火墙安全专家提问"
               placeholder="例如：当前防火墙有没有公网开放 SSH？（Enter 发送，Shift+Enter 换行）"
-              className="max-h-32 min-h-[44px] flex-1 resize-none rounded-md border border-input bg-background px-3.5 py-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
+              className="h-11 max-h-32 min-h-11 flex-1 resize-none rounded-md border border-input bg-background px-3.5 py-[11px] text-sm leading-5 outline-none transition-shadow focus:ring-2 focus:ring-ring"
             />
-            <Button size="icon" disabled={!input.trim() || !!stream?.running} onClick={() => send()}>
+            <Button
+              size="icon"
+              aria-label={stream?.running ? "正在生成回答" : "发送消息"}
+              className="h-11 w-11 shrink-0 self-center"
+              disabled={!input.trim() || !!stream?.running}
+              onClick={() => send()}
+            >
               {stream?.running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             </Button>
           </div>
@@ -273,11 +323,80 @@ function Welcome({ onAsk }: { onAsk: (q: string) => void }) {
   );
 }
 
+function MarkdownContent({ content }: { content: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkBreaks]}
+      components={{
+        // 外链在新窗口打开，避免离开当前审计会话
+        a: ({ children, ...props }) => (
+          <a {...props} target="_blank" rel="noreferrer noopener">
+            {children}
+          </a>
+        ),
+        // 流式生成不完整代码围栏时仍保持可读
+        pre: ({ children }) => <pre className="overflow-x-auto">{children}</pre>,
+      }}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+}
+
+function AnalysisLoader({
+  startedAt,
+  toolCount,
+  toolsDone,
+}: {
+  startedAt?: number;
+  toolCount: number;
+  toolsDone: number;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    const update = () => setElapsed(Math.max(0, Math.floor((Date.now() - (startedAt || Date.now())) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  const stage =
+    toolCount === 0
+      ? "准备安全分析"
+      : toolsDone < toolCount
+        ? "正在读取只读证据"
+        : "证据已就绪，正在组织回答";
+
+  return (
+    <div className="analysis-loader" role="status" aria-live="polite">
+      <div className="analysis-loader__icon" aria-hidden="true">
+        <ShieldCheck className="h-4 w-4" />
+        <span className="analysis-loader__pulse" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 font-medium text-foreground">
+          <span>{stage}</span>
+          <span className="analysis-loader__dots" aria-hidden="true">
+            <i /> <i /> <i />
+          </span>
+        </div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          {toolCount > 0 ? `已完成 ${toolsDone}/${toolCount} 项证据查询` : "即将查询标准与防火墙配置"}
+          <span className="mx-1.5">·</span>
+          已用时 {elapsed} 秒
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AssistantMessage({
-  message, streaming = false, toolsOpen, onToggle,
+  message, streaming = false, startedAt, toolsOpen, onToggle,
 }: {
   message: ChatMessage;
   streaming?: boolean;
+  startedAt?: number;
   toolsOpen: boolean;
   onToggle: () => void;
 }) {
@@ -303,17 +422,31 @@ function AssistantMessage({
               {tools.map((t, i) => {
                 const isKB = t.tool.includes("standards") || t.tool.includes("pandawiki");
                 return (
-                  <div key={i} className="flex items-start gap-2 text-xs">
-                    {isKB ? (
-                      <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                    ) : (
-                      <Server className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                    )}
-                    <div className="min-w-0">
-                      <span className="font-medium">{t.display}</span>
-                      {t.status === "running" && <Loader2 className="ml-1 inline h-3 w-3 animate-spin" />}
+                  <div key={i} className="flex items-start gap-2 rounded px-1 py-0.5 text-xs">
+                    <div className="relative mt-0.5 h-4 w-4 shrink-0">
+                      {t.status === "running" ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-primary motion-reduce:animate-none" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {isKB ? (
+                          <BookOpen className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        ) : (
+                          <Server className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        )}
+                        <span className="font-medium text-foreground">{t.display}</span>
+                        <span className={cn(
+                          "ml-auto text-[10px]",
+                          t.status === "running" ? "text-primary" : "text-emerald-700"
+                        )}>
+                          {t.status === "running" ? "进行中" : "已完成"}
+                        </span>
+                      </div>
                       {t.result_brief && (
-                        <div className="mt-0.5 text-muted-foreground">→ {t.result_brief}</div>
+                        <div className="mt-1 text-muted-foreground">{t.result_brief}</div>
                       )}
                     </div>
                   </div>
@@ -325,8 +458,18 @@ function AssistantMessage({
       )}
 
       {/* 回答内容 + 标准引用 */}
-      <div className="msg-content whitespace-pre-wrap rounded-lg rounded-bl-sm border bg-card px-4 py-3 text-sm leading-relaxed">
-        {message.content || (streaming ? "正在分析……" : "")}
+      <div className="msg-content rounded-lg rounded-bl-sm border bg-card px-4 py-3 text-sm leading-relaxed">
+        {message.content ? (
+          <MarkdownContent content={message.content} />
+        ) : streaming ? (
+          <AnalysisLoader
+            startedAt={startedAt}
+            toolCount={tools.length}
+            toolsDone={tools.filter((t) => t.status === "done").length}
+          />
+        ) : (
+          ""
+        )}
 
         {citations.length > 0 && (
           <div className="mt-3 border-t pt-2">
